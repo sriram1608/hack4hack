@@ -1,0 +1,30 @@
+# Secrets & environment
+.env
+backend/.env
+*.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.db
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Uploaded & generated test media
+backend/uploads/
+backend/clips/
+*.mp3
+*.wav
+*.m4a
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
