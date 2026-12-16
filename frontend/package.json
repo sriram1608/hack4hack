@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "framer-motion": "^15.0.3",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

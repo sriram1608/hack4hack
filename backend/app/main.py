@@ -1,17 +1,23 @@
+import base64
+import hashlib
+import hmac
 import json
+import os
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from .db import CLIPS_DIR, UPLOAD_DIR, get_conn, init_db
+from .db import CLIPS_DIR, UPLOAD_DIR, get_conn, init_db, is_postgres
 from .services.asr import transcribe_with_deepgram
 from .services.audio import probe_duration_sec, slice_audio_clip
 from .services.extractor import (
@@ -22,8 +28,6 @@ from .services.extractor import (
     infer_speaker_names,
     verify_ad_hoc_claim,
 )
-
-init_db()
 
 app = FastAPI(title="Proof-or-Silence V2 API", version="2.0.0")
 
@@ -55,6 +59,13 @@ class VerifyClaimBody(BaseModel):
     claim: str
 
 
+class FromBlobBody(BaseModel):
+    blob_url: str
+    filename: str
+    title: str = "Product Sync Meeting"
+    meeting_date: str = "2026-12-16"
+
+
 def _set_job(job_id: str, stage: str, progress: int, meeting_id: Optional[int] = None, error: str = "") -> None:
     JOBS[job_id] = {
         "job_id": job_id,
@@ -70,13 +81,14 @@ def _fmt_ts(sec: float) -> str:
     return f"{t // 60:02d}:{t % 60:02d}"
 
 
-def _process_meeting_job(job_id: str, audio_path: Path, title: str, meeting_date: str, orig_filename: str) -> None:
+def _process_meeting_job(job_id: str, audio_source: Path | str, title: str, meeting_date: str, orig_filename: str) -> None:
     try:
         _set_job(job_id, "Probing audio file...", 10)
-        probed_duration = probe_duration_sec(audio_path)
+        is_remote = isinstance(audio_source, str) and (audio_source.startswith("http://") or audio_source.startswith("https://"))
+        probed_duration = 0.0 if is_remote else probe_duration_sec(Path(audio_source))
 
         _set_job(job_id, "Transcribing & diarizing Hinglish audio (Deepgram Nova-3)...", 28)
-        asr_result = transcribe_with_deepgram(audio_path)
+        asr_result = transcribe_with_deepgram(audio_source)
         utterances = asr_result["utterances"]
         duration_sec = probed_duration or asr_result["duration_sec"]
 
@@ -96,7 +108,7 @@ def _process_meeting_job(job_id: str, audio_path: Path, title: str, meeting_date
                 INSERT INTO meetings (title, meeting_date, audio_filename, audio_path, duration_sec, status)
                 VALUES (?, ?, ?, ?, ?, 'processing')
                 """,
-                (title, meeting_date, orig_filename, str(audio_path), duration_sec),
+                (title, meeting_date, orig_filename, str(audio_source), duration_sec),
             )
             meeting_id = cur.lastrowid
 
@@ -201,7 +213,70 @@ def _process_meeting_job(job_id: str, audio_path: Path, title: str, meeting_date
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "2.0.0"}
+    return {
+        "ok": True,
+        "version": "2.0.0",
+        "blob_upload": bool(os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()),
+        "storage": "postgres" if is_postgres() else "sqlite",
+    }
+
+
+@app.post("/api/blob/upload-token")
+async def generate_blob_upload_token(request: Request):
+    token = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="BLOB_READ_WRITE_TOKEN is not configured")
+    body = await request.json()
+    ev_type = body.get("type")
+    if ev_type != "blob.generate-client-token":
+        return {"ok": True}
+    payload_in = body.get("payload") or {}
+    pathname = str(payload_in.get("pathname") or f"meetings/{uuid.uuid4().hex}.mp3")
+    parts = token.split("_")
+    store_id = parts[3] if len(parts) > 3 else ""
+    if not store_id:
+        raise HTTPException(status_code=500, detail="Invalid BLOB_READ_WRITE_TOKEN format")
+
+    token_opts = {
+        "pathname": pathname,
+        "addRandomSuffix": True,
+        "allowedContentTypes": [
+            "audio/mpeg",
+            "audio/mp3",
+            "audio/wav",
+            "audio/x-wav",
+            "audio/mp4",
+            "audio/ogg",
+            "audio/webm",
+            "application/octet-stream",
+        ],
+        "maximumSizeInBytes": 150 * 1024 * 1024,
+        "validUntil": int((time.time() + 3600) * 1000),
+    }
+    payload_b64 = base64.b64encode(json.dumps(token_opts, separators=(",", ":")).encode()).decode()
+    sig = hmac.new(token.encode(), payload_b64.encode(), hashlib.sha256).hexdigest()
+    client_token = f"vercel_blob_client_{store_id}_{base64.b64encode(f'{sig}.{payload_b64}'.encode()).decode()}"
+    return {"type": ev_type, "clientToken": client_token}
+
+
+@app.post("/api/meetings/from-blob")
+def process_meeting_from_blob(body: FromBlobBody):
+    blob_url = body.blob_url.strip()
+    if not blob_url.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Invalid Vercel Blob URL")
+    job_id = uuid.uuid4().hex
+    _set_job(job_id, "Processing uploaded cloud audio...", 15)
+    _process_meeting_job(
+        job_id,
+        blob_url,
+        body.title.strip() or "Product Sync Meeting",
+        body.meeting_date.strip(),
+        body.filename or Path(blob_url).name,
+    )
+    job = JOBS.get(job_id, {})
+    if job.get("error"):
+        raise HTTPException(status_code=500, detail=job["error"])
+    return job
 
 
 @app.post("/api/meetings/upload")
@@ -215,17 +290,48 @@ def upload_meeting(
     if ext not in {".mp3", ".wav", ".m4a", ".ogg", ".webm"}:
         raise HTTPException(status_code=400, detail="Unsupported audio format. Upload MP3, WAV, M4A, OGG, or WEBM.")
 
+    blob_token = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
     saved_name = f"{uuid.uuid4().hex}{ext}"
-    saved_path = UPLOAD_DIR / saved_name
-    with open(saved_path, "wb") as out:
-        shutil.copyfileobj(file.file, out)
+
+    if blob_token:
+        from vercel.blob.sync import put_blob
+
+        raw_bytes = file.file.read()
+        uploaded = put_blob(
+            f"meetings/{saved_name}",
+            raw_bytes,
+            access="public",
+            add_random_suffix=True,
+            content_type=file.content_type or "audio/mpeg",
+        )
+        audio_target: Path | str = uploaded.url
+    else:
+        saved_path = UPLOAD_DIR / saved_name
+        with open(saved_path, "wb") as out:
+            shutil.copyfileobj(file.file, out)
+        audio_target = saved_path
 
     job_id = uuid.uuid4().hex
     _set_job(job_id, "Queued upload...", 5)
+
+    # On Vercel serverless, execute inline so BackgroundTasks are never frozen prematurely
+    if os.getenv("VERCEL") or blob_token:
+        _process_meeting_job(
+            job_id,
+            audio_target,
+            title.strip() or "Product Sync Meeting",
+            meeting_date.strip(),
+            file.filename or saved_name,
+        )
+        job = JOBS.get(job_id, {})
+        if job.get("error"):
+            raise HTTPException(status_code=500, detail=job["error"])
+        return job
+
     background_tasks.add_task(
         _process_meeting_job,
         job_id,
-        saved_path,
+        audio_target,
         title.strip() or "Product Sync Meeting",
         meeting_date.strip(),
         file.filename or saved_name,
@@ -421,7 +527,10 @@ def stream_meeting_audio(meeting_id: int):
         meeting = conn.execute("SELECT audio_path, audio_filename FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
         if not meeting:
             raise HTTPException(status_code=404, detail="Meeting not found")
-    path = Path(meeting["audio_path"])
+    ap = str(meeting["audio_path"])
+    if ap.startswith("http://") or ap.startswith("https://"):
+        return RedirectResponse(url=ap, status_code=307)
+    path = Path(ap)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Audio file missing on disk")
     return FileResponse(path, filename=meeting["audio_filename"])
@@ -479,9 +588,14 @@ def get_item_evidence_clip(item_id: int):
         if not row:
             raise HTTPException(status_code=404, detail="Item not found")
 
+    ap = str(row["audio_path"])
+    if ap.startswith("http://") or ap.startswith("https://"):
+        return RedirectResponse(url=ap, status_code=307)
     clip_path = CLIPS_DIR / f"clip_{item_id}.mp3"
     if not clip_path.exists():
-        slice_audio_clip(Path(row["audio_path"]), clip_path, row["start_sec"], row["end_sec"])
+        sliced = slice_audio_clip(Path(ap), clip_path, row["start_sec"], row["end_sec"])
+        if not sliced:
+            return FileResponse(Path(ap), media_type="audio/mpeg", filename=f"evidence_item_{item_id}.mp3")
     return FileResponse(clip_path, media_type="audio/mpeg", filename=f"evidence_item_{item_id}.mp3")
 
 
@@ -538,7 +652,33 @@ def delete_meeting(meeting_id: int):
         if not row:
             raise HTTPException(status_code=404, detail="Meeting not found")
         conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
-    audio_path = Path(row["audio_path"])
-    if audio_path.exists():
-        audio_path.unlink(missing_ok=True)
+    ap = str(row["audio_path"])
+    if ap.startswith("http://") or ap.startswith("https://"):
+        if os.getenv("BLOB_READ_WRITE_TOKEN"):
+            try:
+                from vercel.blob.sync import delete_blob
+
+                delete_blob(ap)
+            except Exception:
+                pass
+    else:
+        audio_path = Path(ap)
+        if audio_path.exists():
+            audio_path.unlink(missing_ok=True)
     return {"ok": True}
+
+
+FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if not os.getenv("VERCEL") and (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found")
+    if not os.getenv("VERCEL"):
+        index_file = FRONTEND_DIST / "index.html"
+        if index_file.exists():
+            return FileResponse(index_file)
+    return {"status": "Proof-or-Silence V2 API running"}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { upload as uploadToBlob } from '@vercel/blob/client';
 import { Check, GitCompare, Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { formatTime } from '../utils/format';
 
@@ -52,6 +53,45 @@ export default function TopGatewayDrawer({
     setProgress(5);
 
     try {
+      const healthRes = await fetch('/api/health').catch(() => null);
+      const health = healthRes && healthRes.ok ? await healthRes.json() : {};
+
+      if (health.blob_upload) {
+        setStage('Uploading audio directly to cloud storage...');
+        const blob = await uploadToBlob(`meetings/${Date.now()}_${file.name}`, file, {
+          access: 'public',
+          handleUploadUrl: '/api/blob/upload-token',
+          multipart: true,
+          onUploadProgress: ({ percentage }) => {
+            setProgress(Math.max(5, Math.min(45, Math.round(percentage * 0.45))));
+          },
+        });
+        setStage('Transcribing Hinglish audio & verifying claims (this takes ~45–90s)...');
+        setProgress(55);
+
+        const procRes = await fetch('/api/meetings/from-blob', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            blob_url: blob.url,
+            filename: file.name,
+            title,
+            meeting_date: meetingDate,
+          }),
+        });
+        if (!procRes.ok) {
+          const err = await procRes.json().catch(() => ({}));
+          throw new Error(err.detail || 'Cloud processing failed');
+        }
+        const done = await procRes.json();
+        setUploading(false);
+        setFile(null);
+        setMode('list');
+        onUploaded(done.meeting_id);
+        onClose();
+        return;
+      }
+
       const form = new FormData();
       form.append('file', file, file.name);
       form.append('title', title);
@@ -62,7 +102,16 @@ export default function TopGatewayDrawer({
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || 'Upload failed');
       }
-      const { job_id } = await res.json();
+      const data = await res.json();
+      if (data.progress >= 100 && data.meeting_id) {
+        setUploading(false);
+        setFile(null);
+        setMode('list');
+        onUploaded(data.meeting_id);
+        onClose();
+        return;
+      }
+      const { job_id } = data;
 
       while (true) {
         await new Promise((r) => setTimeout(r, 1200));

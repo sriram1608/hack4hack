@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Union
 import httpx
 
 CONTENT_TYPES = {
@@ -11,37 +12,51 @@ CONTENT_TYPES = {
 }
 
 
-def transcribe_with_deepgram(audio_path: Path) -> dict:
-    """Transcribe and diarize an audio file using Deepgram Nova-3 pre-recorded API."""
+def transcribe_with_deepgram(audio_source: Union[Path, str]) -> dict:
+    """Transcribe & diarize a local audio Path or remote HTTPS audio URL using Deepgram Nova-3."""
     api_key = os.getenv("DEEPGRAM_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("DEEPGRAM_API_KEY is missing in backend/.env")
+        raise RuntimeError("DEEPGRAM_API_KEY is missing in environment variables")
 
-    ext = audio_path.suffix.lower()
-    content_type = CONTENT_TYPES.get(ext, "audio/mpeg")
+    params = {
+        "model": "nova-3",
+        "language": "multi",
+        "diarize": "true",
+        "utterances": "true",
+        "punctuate": "true",
+        "smart_format": "true",
+        "utt_split": "0.9",
+    }
 
-    with open(audio_path, "rb") as f:
-        audio_bytes = f.read()
+    source_str = str(audio_source)
+    if source_str.startswith("http://") or source_str.startswith("https://"):
+        resp = httpx.post(
+            "https://api.deepgram.com/v1/listen",
+            params=params,
+            headers={
+                "Authorization": f"Token {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"url": source_str},
+            timeout=300.0,
+        )
+    else:
+        audio_path = Path(audio_source)
+        ext = audio_path.suffix.lower()
+        content_type = CONTENT_TYPES.get(ext, "audio/mpeg")
+        with open(audio_path, "rb") as f:
+            audio_bytes = f.read()
+        resp = httpx.post(
+            "https://api.deepgram.com/v1/listen",
+            params=params,
+            headers={
+                "Authorization": f"Token {api_key}",
+                "Content-Type": content_type,
+            },
+            content=audio_bytes,
+            timeout=300.0,
+        )
 
-    # Large 30+ min audio can take 20-90s depending on size and bitrate
-    resp = httpx.post(
-        "https://api.deepgram.com/v1/listen",
-        params={
-            "model": "nova-3",
-            "language": "multi",
-            "diarize": "true",
-            "utterances": "true",
-            "punctuate": "true",
-            "smart_format": "true",
-            "utt_split": "0.9",
-        },
-        headers={
-            "Authorization": f"Token {api_key}",
-            "Content-Type": content_type,
-        },
-        content=audio_bytes,
-        timeout=300.0,
-    )
     if resp.status_code != 200:
         raise RuntimeError(f"Deepgram API error {resp.status_code}: {resp.text[:400]}")
 
@@ -49,7 +64,6 @@ def transcribe_with_deepgram(audio_path: Path) -> dict:
     results = payload.get("results", {})
     raw_utterances = results.get("utterances") or []
 
-    # Fallback if Deepgram returns channel words without utterances
     if not raw_utterances:
         channels = results.get("channels", [])
         if channels:
