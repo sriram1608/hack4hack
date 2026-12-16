@@ -4,10 +4,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "proof_or_silence_v2.db"
-
 _IS_SERVERLESS = bool(os.getenv("VERCEL"))
 _RUNTIME_DIR = Path("/tmp/proof_or_silence_v2") if _IS_SERVERLESS else BASE_DIR
+_RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = _RUNTIME_DIR / "proof_or_silence_v2.db"
 UPLOAD_DIR = _RUNTIME_DIR / "uploads"
 CLIPS_DIR = _RUNTIME_DIR / "clips"
 
@@ -15,6 +16,7 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 
 _pg_initialized = False
+_sqlite_initialized = False
 
 
 def get_postgres_url() -> str:
@@ -160,7 +162,7 @@ def _init_postgres(pg_url: str) -> None:
 
 def init_db() -> None:
     """Initialize SQLite or Postgres schema lazily and safely."""
-    global _pg_initialized
+    global _pg_initialized, _sqlite_initialized
     pg_url = get_postgres_url()
     if pg_url:
         _init_postgres(pg_url)
@@ -255,6 +257,7 @@ def init_db() -> None:
             """
         )
         conn.commit()
+        _sqlite_initialized = True
     finally:
         conn.close()
 
@@ -262,7 +265,7 @@ def init_db() -> None:
 @contextmanager
 def get_conn():
     """Yield a database connection (Postgres on Vercel, SQLite locally) with Row-like dict access."""
-    global _pg_initialized
+    global _pg_initialized, _sqlite_initialized
     pg_url = get_postgres_url()
     if pg_url:
         import psycopg
@@ -283,6 +286,8 @@ def get_conn():
             conn.close()
         return
 
+    if not _sqlite_initialized:
+        init_db()
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
