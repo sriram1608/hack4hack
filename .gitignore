@@ -1,7 +1,11 @@
 # Secrets & environment
 .env
+.env.*
 backend/.env
 *.env
+!.env.example
+!backend/.env.example
+.vercel/
 
 # Python
 .venv/
@@ -28,3 +32,6 @@ backend/clips/
 Thumbs.db
 .vscode/
 .idea/
+
+.vercel
+.env*

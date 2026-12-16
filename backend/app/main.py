@@ -259,6 +259,150 @@ async def generate_blob_upload_token(request: Request):
     return {"type": ev_type, "clientToken": client_token}
 
 
+@app.post("/api/admin/seed-meeting")
+async def admin_seed_meeting(request: Request):
+    expected = os.getenv("ADMIN_SEED_KEY", "").strip()
+    provided = (request.headers.get("x-admin-seed-key") or "").strip()
+    if not expected or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    data = await request.json()
+    m = data["meeting"]
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM meetings WHERE title = ? AND meeting_date = ? AND audio_filename = ? LIMIT 1",
+            (m["title"], m["meeting_date"], m["audio_filename"]),
+        ).fetchone()
+        if existing:
+            return {"ok": True, "skipped": True, "meeting_id": existing["id"]}
+
+        mcur = conn.execute(
+            """
+            INSERT INTO meetings (title, meeting_date, audio_filename, audio_path, duration_sec, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (m["title"], m["meeting_date"], m["audio_filename"], m["audio_path"], m["duration_sec"], m.get("status", "ready")),
+        )
+        new_mid = mcur.lastrowid
+
+        utt_id_map: dict[int, int] = {}
+        for u in data.get("utterances", []):
+            ucur = conn.execute(
+                """
+                INSERT INTO utterances (
+                    meeting_id, seq, utterance_key, speaker_id, speaker_name,
+                    start_sec, end_sec, text, confidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_mid,
+                    u["seq"],
+                    u["utterance_key"],
+                    u["speaker_id"],
+                    u["speaker_name"],
+                    u["start_sec"],
+                    u["end_sec"],
+                    u["text"],
+                    u["confidence"],
+                ),
+            )
+            utt_id_map[int(u["id"])] = ucur.lastrowid
+
+        item_id_map: dict[int, int] = {}
+        items = data.get("extracted_items", [])
+        for it in items:
+            new_uid = utt_id_map.get(int(it["utterance_id"])) if it.get("utterance_id") else None
+            icur = conn.execute(
+                """
+                INSERT INTO extracted_items (
+                    meeting_id, item_type, summary, owner, raw_deadline, resolved_date,
+                    utterance_id, utterance_key, start_sec, end_sec, exact_quote, mentions_json,
+                    asr_confidence, match_score, confidence_score, status,
+                    superseded_by_id, supersedes_ids_json, reversal_reason, block_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '[]', ?, ?)
+                """,
+                (
+                    new_mid,
+                    it["item_type"],
+                    it["summary"],
+                    it.get("owner", ""),
+                    it.get("raw_deadline", ""),
+                    it.get("resolved_date", ""),
+                    new_uid,
+                    it.get("utterance_key", ""),
+                    it.get("start_sec", 0.0),
+                    it.get("end_sec", 0.0),
+                    it.get("exact_quote", ""),
+                    it.get("mentions_json", "[]"),
+                    it.get("asr_confidence", 0.0),
+                    it.get("match_score", 0.0),
+                    it.get("confidence_score", 0),
+                    it.get("status", "verified"),
+                    it.get("reversal_reason", ""),
+                    it.get("block_reason", ""),
+                ),
+            )
+            item_id_map[int(it["id"])] = icur.lastrowid
+
+        for it in items:
+            new_iid = item_id_map[int(it["id"])]
+            new_sup_by = item_id_map.get(int(it["superseded_by_id"])) if it.get("superseded_by_id") else None
+            old_sup = json.loads(it.get("supersedes_ids_json") or "[]")
+            new_sup = [item_id_map[int(x)] for x in old_sup if int(x) in item_id_map]
+            if new_sup_by or new_sup:
+                conn.execute(
+                    "UPDATE extracted_items SET superseded_by_id = ?, supersedes_ids_json = ? WHERE id = ?",
+                    (new_sup_by, json.dumps(new_sup), new_iid),
+                )
+
+        for q in data.get("qa_history", []):
+            conn.execute(
+                """
+                INSERT INTO qa_history (meeting_id, question, answer, grounded, citations_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (new_mid, q["question"], q["answer"], q["grounded"], q.get("citations_json", "[]")),
+            )
+
+    return {"ok": True, "skipped": False, "meeting_id": new_mid}
+
+
+@app.post("/api/admin/seed-cross-flags")
+async def admin_seed_cross_flags(request: Request):
+    expected = os.getenv("ADMIN_SEED_KEY", "").strip()
+    provided = (request.headers.get("x-admin-seed-key") or "").strip()
+    if not expected or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    data = await request.json()
+    inserted = 0
+    with get_conn() as conn:
+        for fl in data.get("flags", []):
+            exists = conn.execute(
+                "SELECT id FROM cross_meeting_flags WHERE meeting_id = ? AND previous_meeting_id = ? AND topic = ? LIMIT 1",
+                (fl["meeting_id"], fl["previous_meeting_id"], fl["topic"]),
+            ).fetchone()
+            if not exists:
+                conn.execute(
+                    """
+                    INSERT INTO cross_meeting_flags (
+                        meeting_id, previous_meeting_id, topic, summary,
+                        meeting1_evidence_json, meeting2_evidence_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fl["meeting_id"],
+                        fl["previous_meeting_id"],
+                        fl["topic"],
+                        fl["summary"],
+                        fl["meeting1_evidence_json"],
+                        fl["meeting2_evidence_json"],
+                    ),
+                )
+                inserted += 1
+    return {"ok": True, "inserted": inserted}
+
+
 @app.post("/api/meetings/from-blob")
 def process_meeting_from_blob(body: FromBlobBody):
     blob_url = body.blob_url.strip()
