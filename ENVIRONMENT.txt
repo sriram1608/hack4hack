@@ -1,0 +1,51 @@
+================================================================================
+PROOF-OR-SILENCE V2 — ENVIRONMENT & VERCEL DEPLOYMENT MANIFEST (SAFE TEMPLATE)
+================================================================================
+NOTE: Secret API keys and database credentials are stored securely in:
+      - Local development : backend/.env (gitignored)
+      - Production        : Vercel Project Environment Variables (Production/Preview)
+
+--------------------------------------------------------------------------------
+1. REQUIRED APPLICATION ENVIRONMENT VARIABLES
+--------------------------------------------------------------------------------
+# Speech-to-Text & Diarization (Deepgram Nova-3, language=multi, diarize=true)
+DEEPGRAM_API_KEY=<set in backend/.env and Vercel Env Vars>
+
+# Primary & Fallback Structured Extraction + Grounded Q&A LLMs
+GEMINI_API_KEY=<set in backend/.env and Vercel Env Vars>
+GROQ_API_KEY=<set in backend/.env and Vercel Env Vars>
+
+--------------------------------------------------------------------------------
+2. VERCEL PLATFORM-MANAGED STORAGE VARIABLES (Auto-Injected via Marketplace)
+--------------------------------------------------------------------------------
+# Neon Postgres (store: neon-almond-bridge)
+DATABASE_URL=<managed by Vercel Neon integration>
+POSTGRES_URL=<managed by Vercel Neon integration>
+POSTGRES_PRISMA_URL=<managed by Vercel Neon integration>
+POSTGRES_URL_NON_POOLING=<managed by Vercel Neon integration>
+POSTGRES_URL_NO_SSL=<managed by Vercel Neon integration>
+DATABASE_URL_UNPOOLED=<managed by Vercel Neon integration>
+PGHOST=<managed by Vercel Neon integration>
+PGHOST_UNPOOLED=<managed by Vercel Neon integration>
+PGUSER=<managed by Vercel Neon integration>
+PGDATABASE=<managed by Vercel Neon integration>
+PGPASSWORD=<managed by Vercel Neon integration>
+POSTGRES_HOST=<managed by Vercel Neon integration>
+POSTGRES_USER=<managed by Vercel Neon integration>
+POSTGRES_DATABASE=<managed by Vercel Neon integration>
+POSTGRES_PASSWORD=<managed by Vercel Neon integration>
+
+# Vercel Blob (store: hack4hack-sbtr-blob, public access)
+BLOB_READ_WRITE_TOKEN=<managed by Vercel Blob store>
+BLOB_STORE_ID=<managed by Vercel Blob store>
+BLOB_WEBHOOK_PUBLIC_KEY=<managed by Vercel Blob store>
+
+--------------------------------------------------------------------------------
+3. VERCEL SERVICES ARCHITECTURE (vercel.json)
+--------------------------------------------------------------------------------
+- Service "frontend" : root="frontend", framework="vite", SPA fallback -> /index.html
+- Service "backend"  : root="backend", framework="fastapi", maxDuration=300s
+- Public Routing     : /api/(.*) -> backend | /(.*) -> frontend
+- Git Auto-Deploy    : Connected to GitHub sriram1608/hack4hack (branch: main)
+- Production URL     : https://hack4hack-sbtr.vercel.app
+================================================================================
