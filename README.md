@@ -12,7 +12,7 @@
 | **Semantic Consolidation** | Merges repeated action items and decisions across 40+ minute calls while preserving every corroborating timestamp (`mentions_json`). | Long meetings naturally repeat commitments; prevents noisy duplicate cards. |
 | **Automatic Speaker Name Inference** | Automatically resolves generic diarized labels (`Speaker 0`, `Speaker 1`) to real names (`Riya`, `Arjun`, `Kabir`) from explicit self-introductions in the transcript. | Eliminates manual relabeling before sharing notes. |
 | **Live Proof Gate Stress-Tester** | Interactive tester inside the **Proof Gate** tab (`POST /api/meetings/{id}/verify-claim`) to test real vs. fake/hallucinated claims against stored utterances. | Proves the deterministic anti-hallucination gate works live on arbitrary inputs. |
-| **Export Verified Minutes & Owner Digest** | One-click Markdown export (`GET /api/meetings/{id}/export`) with timestamped quotes + per-owner grouped task clipboard digest. | Makes verified action items immediately shareable in Slack, Notion, or docs. |
+| **Export Verified Minutes & Owner Digest** | One-click plain-text `.txt` MoM export (`GET /api/meetings/{id}/export`) with timestamped quotes + per-owner grouped task clipboard digest. | Makes verified action items immediately shareable in Notepad, Slack, Notion, or docs. |
 | **Hinglish Evening / Same-Day Date Fix** | Properly resolves `"शाम तक"`, `"shaam tak"`, `"aaj"`, `"tonight"`, `"subah"` to the meeting date while keeping `"कल शाम तक"` at `+1 day`. | Fixes Hindi/Hinglish same-day deadlines that previously failed relative-date parsing. |
 
 ---

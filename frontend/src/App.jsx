@@ -320,7 +320,7 @@ export default function App() {
                   <>
                     <a
                       href={`/api/meetings/${selectedId}/export`}
-                      title="Export verified Markdown minutes"
+                      title="Export verified MoM (.txt)"
                       className="hidden md:flex items-center gap-1.5 rounded-full border border-[#D8D1C3] bg-[#F7F4EE] px-3 py-1.5 text-xs font-medium text-[#1E1C18] hover:bg-[#E6E1D6] transition"
                     >
                       <Download className="h-3.5 w-3.5 text-[#C25E28]" />

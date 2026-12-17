@@ -480,44 +480,52 @@ def verify_claim_live(meeting_id: int, body: VerifyClaimBody):
 
 
 @app.get("/api/meetings/{meeting_id}/export")
-def export_verified_markdown(meeting_id: int):
+def export_verified_minutes(meeting_id: int):
     detail = get_meeting_detail(meeting_id)
     m = detail["meeting"]
     lines = [
-        f"# {m['title']} — Verified Minutes (Proof-or-Silence)",
-        f"- **Meeting Date Anchor:** `{m['meeting_date']}`",
-        f"- **Duration:** `{_fmt_ts(m['duration_sec'])}`",
-        f"- **Speakers:** {', '.join(s['speaker_name'] for s in detail['speakers'])}",
+        f"{m['title']} — Verified Minutes (Proof-or-Silence)",
+        "=" * 72,
+        f"Meeting Date Anchor : {m['meeting_date']}",
+        f"Duration            : {_fmt_ts(m['duration_sec'])}",
+        f"Speakers            : {', '.join(s['speaker_name'] for s in detail['speakers'])}",
         "",
-        "## Final Decisions",
+        "FINAL DECISIONS",
+        "-" * 72,
     ]
     if not detail["decisions"]:
         lines.append("- None verified.")
     for d in detail["decisions"]:
-        dt = f" (`{d['resolved_date']}`)" if d["resolved_date"] else ""
-        lines.append(f"- **{d['summary']}**{dt} — `[{_fmt_ts(d['start_sec'])}]` *\"{d['exact_quote']}\"*")
+        dt = f" (Date: {d['resolved_date']})" if d["resolved_date"] else ""
+        lines.append(f"- {d['summary']}{dt} [{_fmt_ts(d['start_sec'])}]")
+        lines.append(f'  Proof: "{d["exact_quote"]}"')
         for sup in d.get("superseded_decisions", []):
-            lines.append(f"  - *Overrides earlier decision at `[{_fmt_ts(sup['start_sec'])}]`: ~~{sup['summary']}~~*")
+            lines.append(
+                f"  Overrides earlier decision at [{_fmt_ts(sup['start_sec'])}]: {sup['summary']}"
+            )
 
-    lines.append("\n## Action Items")
+    lines.extend(["", "ACTION ITEMS", "-" * 72])
     if not detail["action_items"]:
         lines.append("- None verified.")
     for a in detail["action_items"]:
-        dt = f" | Due: `{a['resolved_date']}`" if a["resolved_date"] else ""
-        mentions = ", ".join(f"`{_fmt_ts(x['start_sec'])}`" for x in a.get("mentions", [])) or f"`{_fmt_ts(a['start_sec'])}`"
-        lines.append(f"- **{a['owner'] or 'Unassigned'}**: {a['summary']}{dt} — {mentions} *\"{a['exact_quote']}\"*")
+        dt = f" | Due: {a['resolved_date']}" if a["resolved_date"] else ""
+        mentions = ", ".join(_fmt_ts(x["start_sec"]) for x in a.get("mentions", [])) or _fmt_ts(a["start_sec"])
+        lines.append(f"- {a['owner'] or 'Unassigned'}: {a['summary']}{dt} [{mentions}]")
+        lines.append(f'  Proof: "{a["exact_quote"]}"')
 
-    lines.append("\n## Open Questions")
+    lines.extend(["", "OPEN QUESTIONS", "-" * 72])
     if not detail["open_questions"]:
         lines.append("- None.")
     for q in detail["open_questions"]:
-        lines.append(f"- {q['summary']} — `[{_fmt_ts(q['start_sec'])}]` *\"{q['exact_quote']}\"*")
+        lines.append(f"- {q['summary']} [{_fmt_ts(q['start_sec'])}]")
+        lines.append(f'  Proof: "{q["exact_quote"]}"')
 
-    md = "\n".join(lines) + "\n"
+    txt = "\n".join(lines) + "\n"
     safe_title = "".join(c if c.isalnum() or c in "-_" else "_" for c in m["title"]).strip("_") or "meeting"
     return PlainTextResponse(
-        content=md,
-        headers={"Content-Disposition": f'attachment; filename="{safe_title}_verified_minutes.md"'},
+        content=txt,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_title}_verified_minutes.txt"'},
     )
 
 

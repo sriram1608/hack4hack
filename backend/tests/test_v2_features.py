@@ -161,6 +161,45 @@ class TestProofOrSilenceV2(unittest.TestCase):
         self.assertEqual(len(updates), 1)
         self.assertEqual(updates[0]["final_id"], 2)
 
+    def test_export_verified_minutes_txt(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+
+        sample_detail = {
+            "meeting": {"id": 1, "title": "Q4 Launch Sync", "meeting_date": "2026-12-14", "duration_sec": 95.0},
+            "speakers": [{"speaker_name": "Riya"}, {"speaker_name": "Arjun"}],
+            "decisions": [
+                {
+                    "summary": "Shift launch to Friday",
+                    "resolved_date": "2026-12-18",
+                    "start_sec": 65.0,
+                    "exact_quote": "Shift launch to Friday",
+                    "superseded_decisions": [{"summary": "Launch Wednesday", "start_sec": 12.0}],
+                }
+            ],
+            "action_items": [
+                {
+                    "owner": "Arjun",
+                    "summary": "Run load test",
+                    "resolved_date": "2026-12-17",
+                    "start_sec": 80.0,
+                    "mentions": [{"start_sec": 80.0}],
+                    "exact_quote": "Arjun will run load test",
+                }
+            ],
+            "open_questions": [],
+        }
+        client = TestClient(app)
+        with patch("app.main.get_meeting_detail", return_value=sample_detail):
+            resp = client.get("/api/meetings/1/export")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/plain", resp.headers.get("content-type", ""))
+        self.assertIn('.txt"', resp.headers.get("content-disposition", ""))
+        self.assertNotIn(".md", resp.headers.get("content-disposition", ""))
+        self.assertIn("FINAL DECISIONS", resp.text)
+        self.assertNotIn("**", resp.text)
+
 
 if __name__ == "__main__":
     unittest.main()
